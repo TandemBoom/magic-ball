@@ -1,54 +1,137 @@
-param(
-    [Parameter(Mandatory=$true)][string]$Token,
-    [Parameter(Mandatory=$true)][string]$WebAppUrl
-)
-
-$api = "https://api.telegram.org/bot$Token"
-
-function Send-Telegram($chatId, $text, $markup = $null) {
-    $body = @{ chat_id = $chatId; text = $text; parse_mode = "HTML" }
-    if ($markup) { $body.reply_markup = ($markup | ConvertTo-Json -Depth 8 -Compress) }
-    Invoke-RestMethod -Uri "$api/sendMessage" -Method Post -Body $body | Out-Null
-}
-
-$openButton = @{
-    inline_keyboard = @(
-        @( @{ text = "🎱 Открыть шар"; web_app = @{ url = $WebAppUrl } } )
-    )
-}
-
-function Set-MenuButton($chatId) {
-    $body = @{
-        chat_id     = $chatId
-        menu_button = (@{
-            type    = "web_app"
-            text    = "🎱 Шар"
-            web_app = @{ url = $WebAppUrl }
-        } | ConvertTo-Json -Depth 5 -Compress)
+﻿<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Магический шар</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 28px;
+      font-family: -apple-system, system-ui, sans-serif;
+      background: radial-gradient(circle at 50% 30%, #1e293b, #0b1120 70%);
+      color: #e2e8f0; user-select: none;
+      padding: env(safe-area-inset-top) 16px env(safe-area-inset-bottom);
     }
-    try { Invoke-RestMethod -Uri "$api/setChatMenuButton" -Method Post -Body $body | Out-Null } catch {}
-}
-
-$offset = 0
-Write-Host "Бот запущен. Ctrl+C — стоп." -ForegroundColor Green
-
-while ($true) {
-    try {
-        $resp = Invoke-RestMethod -Uri "$api/getUpdates" -Method Post -Body @{
-            offset = $offset; timeout = 25
-        }
-    } catch { Start-Sleep -Seconds 2; continue }
-
-    foreach ($upd in $resp.result) {
-        $offset = $upd.update_id + 1
-        if (-not $upd.message) { continue }
-
-        $chatId = $upd.message.chat.id
-        $text   = ($upd.message.text + "").Trim()
-
-        if ($text -eq "/start") {
-            Set-MenuButton $chatId
-            Send-Telegram $chatId "🎱 Нажми кнопку — откроется шар, который слушает акселерометр телефона." $openButton
-        }
+    #ball {
+      width: 180px; height: 180px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #475569, #0f172a 70%);
+      box-shadow: inset -10px -10px 30px rgba(0,0,0,.6),
+                  inset 10px 10px 30px rgba(255,255,255,.08),
+                  0 0 40px rgba(56,189,248,.25);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 72px; transition: transform .08s ease-out;
     }
-}
+    #ball.shake { animation: wobble .18s infinite alternate; }
+    @keyframes wobble {
+      from { transform: rotate(-12deg) translateY(-4px); }
+      to   { transform: rotate(12deg)  translateY(4px); }
+    }
+    #answer {
+      min-height: 2.2em; font-size: 26px; font-weight: 600; text-align: center;
+      opacity: 0; transform: translateY(8px); transition: opacity .25s, transform .25s;
+    }
+    #answer.show { opacity: 1; transform: translateY(0); }
+    #hint { font-size: 14px; opacity: .6; text-align: center; }
+    #status { font-size: 12px; opacity: .45; text-align: center; max-width: 280px; }
+  </style>
+</head>
+<body>
+  <div id="ball">🎱</div>
+  <div id="answer"></div>
+  <div id="hint">Потряси телефон</div>
+  <div id="status"></div>
+
+<script>
+(() => {
+  const tg = window.Telegram?.WebApp;
+  try { tg?.ready(); tg?.expand?.(); } catch {}
+
+  const answers = ["Да","Нет","Возможно","Сомнительно","Скорее да, чем нет","Скорее нет, чем да"];
+
+  const ball   = document.getElementById('ball');
+  const answer = document.getElementById('answer');
+  const hint   = document.getElementById('hint');
+  const status = document.getElementById('status');
+
+  let last = { x: 0, y: 0, z: 0, t: 0 };
+  let cooldownUntil = 0;
+  const SHAKE_DELTA  = 22;
+  const COOLDOWN_MS  = 1200;
+  const MIN_INTERVAL = 60;
+
+  function onMotion(e) {
+    const a = e.accelerationIncludingGravity;
+    if (!a || a.x === null) return;
+
+    const now = performance.now();
+    if (now < cooldownUntil) return;
+    if (now - last.t < MIN_INTERVAL) return;
+
+    const delta =
+      Math.abs(a.x - last.x) + Math.abs(a.y - last.y) + Math.abs(a.z - last.z);
+
+    last = { x: a.x, y: a.y, z: a.z, t: now };
+
+    if (delta > SHAKE_DELTA) shake();
+  }
+
+  function shake() {
+    cooldownUntil = performance.now() + COOLDOWN_MS;
+    ball.classList.add('shake');
+    answer.classList.remove('show');
+    hint.textContent = 'Трясём...';
+
+    setTimeout(() => {
+      ball.classList.remove('shake');
+      const ans = answers[Math.floor(Math.random() * answers.length)];
+      answer.textContent = ans;
+      answer.classList.add('show');
+      hint.textContent = 'Потряси ещё раз';
+      if (tg?.HapticFeedback) tg.HapticFeedback.impactOccurred('medium');
+    }, 350);
+  }
+
+  async function enableMotion() {
+    if (typeof DeviceMotionEvent === 'undefined') {
+      status.textContent = 'Датчик движения недоступен на этом устройстве.';
+      return false;
+    }
+    if (typeof DeviceMotionEvent.requestPermission === 'function') {
+      try {
+        const res = await DeviceMotionEvent.requestPermission();
+        status.textContent = res === 'granted'
+          ? 'Датчик активен'
+          : 'Доступ к датчику запрещён — разреши в настройках.';
+        return res === 'granted';
+      } catch (err) {
+        status.textContent = 'Ошибка запроса доступа: ' + err.message;
+        return false;
+      }
+    }
+    status.textContent = 'Датчик активен';
+    return true;
+  }
+
+  async function start() {
+    const ok = await enableMotion();
+    if (ok) window.addEventListener('devicemotion', onMotion, { passive: true });
+  }
+
+  if (typeof DeviceMotionEvent !== 'undefined' &&
+      typeof DeviceMotionEvent.requestPermission === 'function') {
+    hint.textContent = 'Нажми, чтобы включить датчик';
+    document.body.addEventListener('click', async () => {
+      await start();
+      hint.textContent = 'Потряси телефон';
+    }, { once: true });
+  } else {
+    start();
+  }
+})();
+</script>
+</body>
+</html>
