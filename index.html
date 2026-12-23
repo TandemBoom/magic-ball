@@ -1,0 +1,54 @@
+param(
+    [Parameter(Mandatory=$true)][string]$Token,
+    [Parameter(Mandatory=$true)][string]$WebAppUrl
+)
+
+$api = "https://api.telegram.org/bot$Token"
+
+function Send-Telegram($chatId, $text, $markup = $null) {
+    $body = @{ chat_id = $chatId; text = $text; parse_mode = "HTML" }
+    if ($markup) { $body.reply_markup = ($markup | ConvertTo-Json -Depth 8 -Compress) }
+    Invoke-RestMethod -Uri "$api/sendMessage" -Method Post -Body $body | Out-Null
+}
+
+$openButton = @{
+    inline_keyboard = @(
+        @( @{ text = "🎱 Открыть шар"; web_app = @{ url = $WebAppUrl } } )
+    )
+}
+
+function Set-MenuButton($chatId) {
+    $body = @{
+        chat_id     = $chatId
+        menu_button = (@{
+            type    = "web_app"
+            text    = "🎱 Шар"
+            web_app = @{ url = $WebAppUrl }
+        } | ConvertTo-Json -Depth 5 -Compress)
+    }
+    try { Invoke-RestMethod -Uri "$api/setChatMenuButton" -Method Post -Body $body | Out-Null } catch {}
+}
+
+$offset = 0
+Write-Host "Бот запущен. Ctrl+C — стоп." -ForegroundColor Green
+
+while ($true) {
+    try {
+        $resp = Invoke-RestMethod -Uri "$api/getUpdates" -Method Post -Body @{
+            offset = $offset; timeout = 25
+        }
+    } catch { Start-Sleep -Seconds 2; continue }
+
+    foreach ($upd in $resp.result) {
+        $offset = $upd.update_id + 1
+        if (-not $upd.message) { continue }
+
+        $chatId = $upd.message.chat.id
+        $text   = ($upd.message.text + "").Trim()
+
+        if ($text -eq "/start") {
+            Set-MenuButton $chatId
+            Send-Telegram $chatId "🎱 Нажми кнопку — откроется шар, который слушает акселерометр телефона." $openButton
+        }
+    }
+}
